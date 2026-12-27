@@ -1,0 +1,8 @@
+requests[3]/plan_invite_batch/P001/C007[7] missing_field
+requests[6]/draft_negotiation/T002 alignment_mismatch
+requests[7]/screen_creators rate_limited_retry HTTP=429 Retry-After=35s
+requests[7]/screen_creators rate_limited HTTP=429 Retry-After=35s
+requests[8]/screen_creators unauthenticated HTTP=401
+requests[9]/screen_creators forbidden HTTP=403
+invitationResults[5]/C006 missing_field
+invitationResults[6] json_parse_error

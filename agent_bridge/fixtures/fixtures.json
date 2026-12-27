@@ -1,0 +1,49 @@
+{
+  "checkedAt": "2026-12-01T00:00:00Z",
+  "creators": [
+    {"creatorId":"C003","name":"Mila","platform":"TikTok","region":"US","language":"en","skinTone":"medium","gender":"female","followers":25000,"avgViews":3500,"hasContact":true},
+    {"creatorId":"C001","name":"Lina","platform":"TikTok","region":"US","language":"en","skinTone":"medium","gender":"female","followers":10000,"avgViews":1200.5,"hasContact":true},
+    {"creatorId":"C002","name":"Kai","platform":"TikTok","region":"JP","language":"ja","skinTone":"light","gender":"male","followers":9200,"avgViews":900,"hasContact":false},
+    {"creatorId":"C004","name":"Finn","platform":"TikTok","region":"GB","language":"en","skinTone":"light","gender":"male","followers":30000,"avgViews":4000,"hasContact":true},
+    {"creatorId":"C005","name":"Lin","platform":"Instagram","region":"US","language":"en","skinTone":"medium","gender":"female","followers":12000,"avgViews":2000,"hasContact":true},
+    {"creatorId":"C006","name":"Mo","platform":"TikTok","hasContact":"true"}
+  ],
+  "emails": {
+    "C001":"alpha@example.invalid",
+    "C002":null,
+    "C003":" ALPHA@example.invalid ",
+    "C004":"delta@example.invalid",
+    "C005":"echo@example.invalid"
+  },
+  "projects": {
+    "P001":{"expiresAt":"2027-01-01T00:00:00Z","history":{"C004":"queued","C005":"sent"}},
+    "P002":{"expiresAt":"2026-11-30T00:00:00Z","history":{}},
+    "P003":{"expiresAt":"2027-01-01T00:00:00Z","history":{"C001":{"status":"failed","reason":"drain_budget_exceeded"},"C003":"failed"}}
+  },
+  "threads": {
+    "T001":{"deliverables":["D1","D2"],"negotiationItems":[{"deliverableId":"D1","priceMinor":25000},{"deliverableId":"D2","priceMinor":12000}]},
+    "T002":{"deliverables":["D1","D2"],"negotiationItems":[{"deliverableId":"D1","priceMinor":10000}]}
+  },
+  "requests": [
+    {"tool":"screen_creators","params":{}},
+    {"tool":"screen_creators","params":{"mode":"keyword","aiQuery":"LIN","region":"US","followerMin":10000}},
+    {"tool":"plan_invite_batch","params":{"projectId":"P001","creatorIds":["C001","C002","C003","C001","C004","C005","C007"]}},
+    {"tool":"plan_invite_batch","params":{"projectId":"P002","creatorIds":["C001"]}},
+    {"tool":"draft_negotiation","params":{"threadId":"T001","intent":"counter","changes":[{"deliverableId":"D1","priceMinor":20000}]}},
+    {"tool":"draft_negotiation","params":{"threadId":"T002","intent":"accept"}},
+    {"tool":"screen_creators","params":{},"paid":true,"authorized":true,"http":{"status":429,"retryAfter":"35"}},
+    {"tool":"screen_creators","params":{},"http":{"status":401}},
+    {"tool":"screen_creators","params":{},"http":{"status":403}},
+    {"tool":"screen_creators","params":{"region":"US"},"paid":true,"authorized":false},
+    {"tool":"plan_invite_batch","params":{"projectId":"P003","creatorIds":["C001","C003"]}}
+  ],
+  "invitationResults": [
+    {"creatorId":"C001","status":"queued"},
+    {"creatorId":"C002","status":"skipped","reason":"no_email"},
+    {"creatorId":"C003","status":"duplicate","reason":"duplicate_email"},
+    {"creatorId":"C004","status":"failed","reason":"drain_budget_exceeded"},
+    {"creatorId":"C006"},
+    "{bad-json",
+    {"creatorId":"C005","status":"sent"}
+  ]
+}
