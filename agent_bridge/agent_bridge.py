@@ -478,7 +478,8 @@ class Report:
         self.add(obj, *INVITES[pair], source, blocker=blocker, status=status, reason=reason)
 
     def markdown(self, checked_at):
-        lines = ["# 达人合作检查报告", "", f"离线检查时间（UTC） {checked_at}", ""]
+        simulated_time = timestamp(checked_at).strftime("%Y-%m-%d %H:%M:%S UTC")
+        lines = ["# 达人合作检查报告", "", f"模拟业务时间：{simulated_time}", ""]
         for category in CATEGORIES:
             lines.extend([f"## {category}", "", "| 对象标识 | 分类 | 证据 | 建议下一步 |", "|---|---|---|---|"])
             for entry in self.entries:
