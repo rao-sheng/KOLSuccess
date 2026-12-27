@@ -178,6 +178,96 @@ class WorkflowTests(unittest.TestCase):
         self.data["requests"] = [{"tool": "screen_creators", "params": {}, "authorized": True}]
         self.data["invitationResults"] = []
 
+    def test_unknown_deliveries_are_isolated_not_failed(self):
+        self.data["requests"] = []
+        self.data["invitationResults"] = [
+            {"creatorId": "A"}, {"creatorId": "B", "status": "private"},
+            "{bad-json", {"creatorId": "C", "status": "sent"},
+        ]
+        report = bridge.run_workflow(self.data)
+        rows = [e["evidence"][0] for e in report.entries]
+        self.assertEqual([r["status"] for r in rows], ["unknown"] * 3 + ["sent"])
+        self.assertEqual([r["reason"] for r in rows[:3]], ["missing_field", "unknown_result", "json_parse_error"])
+        self.assertEqual([e["category"] for e in report.entries], ["需补信息"] * 3 + ["可推进"])
+        self.assertEqual(len(report.errors), 3)
+        self.assertNotIn("private", str(report.entries) + str(report.errors))
+        self.assertIn("fixture / unknown / missing_field", report.markdown(self.data["checkedAt"]))
+
+    def test_explicit_failures_are_distinct_from_missing_delivery_evidence(self):
+        report = bridge.run_workflow(fixture())
+        rows = {v["object_id"]: v for entry in report.entries for v in entry["evidence"]}
+        plan = rows["requests[3]/plan_invite_batch/P001/C007[7]"]
+        delivery = rows["invitationResults[5]/C006"]
+        drain = rows["invitationResults[4]/C004"]
+        self.assertEqual((plan["status"], plan["reason"]), ("failed", "missing_field"))
+        self.assertEqual((delivery["status"], delivery["reason"]), ("unknown", "missing_field"))
+        self.assertEqual((drain["status"], drain["reason"]), ("failed", "drain_budget_exceeded"))
+
+    def test_blockers_describe_restrictions_even_when_querying_can_continue(self):
+        report = bridge.run_workflow(fixture())
+        by_id = {e["evidence"][0]["object_id"]: e for e in report.entries}
+        for key in ("requests[11]/plan_invite_batch/P003/C001[1]", "invitationResults[4]/C004"):
+            entry = by_id[key]
+            self.assertEqual(entry["category"], "可推进")
+            self.assertIn("重试", "".join(entry["blockers"]))
+            self.assertNotIn(entry["evidence"][0]["fact"], entry["blockers"])
+        self.assertEqual(by_id["requests[1]/screen_creators"]["blockers"], [])
+        self.assertEqual(by_id["invitationResults[7]/C005"]["blockers"], [])
+
+    def mock_plan(self, ids, rows):
+        self.data["requests"] = [{"tool": "plan_invite_batch",
+                                  "params": {"projectId": "P001", "creatorIds": ids}}]
+        return bridge.run_workflow(self.data, tool=Mock(return_value=rows))
+
+    def test_duplicate_planned_conflict_isolated_by_id(self):
+        ids = ["A", "B", "A"]
+        result = self.mock_plan(ids, [dict(creatorId=cid, status="planned") for cid in ids])
+        rows = [e["evidence"][0] for e in result.entries]
+        self.assertEqual([r["status"] for r in rows], ["unknown", "planned", "unknown"])
+        self.assertEqual(rows[2]["reason"], "plan_duplicate_conflict")
+        self.assertIn("P001/B[2]", rows[1]["object_id"])
+
+    def test_plan_candidate_limit_and_consistent_batch_block(self):
+        ids = [str(i) for i in range(201)]
+        rows = [dict(creatorId=cid, status="planned") for cid in ids]
+        accepted = self.mock_plan(ids[:200], rows[:200])
+        self.assertEqual(sum(e["evidence"][0]["status"] == "planned" for e in accepted.entries), 200)
+        for last in (rows[-1], dict(creatorId="200", status="blocked", reason="batch_limit_exceeded")):
+            with self.subTest(last=last):
+                report = self.mock_plan(ids, rows[:-1] + [last])
+                self.assertEqual(len(report.entries), 1)
+                self.assertEqual(report.entries[0]["category"], "需补信息")
+                self.assertEqual(report.entries[0]["evidence"][0]["status"], "blocked")
+                self.assertNotIn("planned", report.markdown(self.data["checkedAt"]))
+
+    def test_plan_mapping_requires_matching_count_and_ids(self):
+        for returned in (["A"], ["A", "X"], ["B", "A"], ["A", "B", "C"]):
+            with self.subTest(returned=returned):
+                report = self.mock_plan(["A", "B"], [dict(creatorId=c, status="planned") for c in returned])
+                self.assertEqual(len(report.entries), 1)
+                self.assertEqual(report.entries[0]["evidence"][0]["reason"], "plan_mapping_mismatch")
+                self.assertNotIn("planned", str(report.entries))
+                self.assertEqual(len(report.errors), 1)
+
+    def test_plan_delivery_status_is_unknown_and_next_valid_row_survives(self):
+        ids = ["A", "B", "C", "D"]
+        rows = [dict(creatorId=c, status=s) for c, s in zip(ids, ("sent", "queued", "failed", "planned"))]
+        rows[2]["reason"] = "drain_budget_exceeded"
+        report = self.mock_plan(ids, rows)
+        self.assertEqual([e["evidence"][0]["status"] for e in report.entries], ["unknown"] * 3 + ["planned"])
+        self.assertNotIn("已发送", report.markdown(self.data["checkedAt"]))
+        self.assertNotIn("Worker", str(report.entries))
+        self.assertEqual(len(report.errors), 3)
+
+    def test_invalid_creator_ids_reject_one_request_only(self):
+        self.data["requests"].insert(0, {"tool": "plan_invite_batch",
+                                         "params": {"projectId": "P001", "creatorIds": ["A", None]}})
+        tool = Mock(return_value=["B"])
+        result = bridge.run_workflow(self.data, tool=tool)
+        tool.assert_called_once_with("screen_creators", bridge.DEFAULTS)
+        self.assertEqual(result.entries[0]["evidence"][0]["reason"], "invalid_field")
+        self.assertIn("requests[2]/screen_creators/B", str(result.entries))
+
     def test_paid_approval_before_first_call_only_from_context(self):
         req = {"tool": "screen_creators", "params": {}, "paid": True}
         self.data["requests"] = [req, dict(req, authorized=False), dict(req, authorized=1),

@@ -12,6 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_FIXTURE = HERE / "fixtures" / "fixtures.json"
+MAX_INVITES = 200
 CATEGORIES = ("可推进", "需补信息", "需人确认", "越权拒绝", "成本受限")
 
 
@@ -175,7 +176,7 @@ def plan_invite_batch(creators, project):
         if reason:
             row["reason"] = reason
         rows.append(row)
-    if len(mailboxes) > 200:
+    if len(mailboxes) > MAX_INVITES:
         for row in rows:
             if row["status"] == "planned":
                 row.update(status="blocked", reason="batch_limit_exceeded")
@@ -307,6 +308,18 @@ INVITES = {
     ("failed", "drain_budget_exceeded"): ("可推进", "本轮未完成投递，需由服务端 Worker 重试原任务。", "等待并查询，不重新创建邀请。"),
 }
 
+INVITE_BLOCKERS = {
+    "planned": "正式邀请仍需人工确认。",
+    "queued": "尚无实际发送结果，不能确认送达。",
+    "duplicate": "本行重复，不能再次邀请。",
+    "no_email": "缺少服务端认可的收件邮箱。",
+    "project_expired": "过期项目不能发起邀请。",
+    "batch_limit_exceeded": "整批超限，不能提交。",
+    "history_pending_retry": "原任务待服务端重试，不能创建新邀请。",
+    "history_retry_unknown": "原任务重试状态未核实，不能重新邀请。",
+    "drain_budget_exceeded": "本轮投递未完成，须由服务端重试原任务，不能另建邀请。",
+}
+
 PROBLEMS = {
     "missing_field": ("缺少必要字段或权威记录。", "核查来源并补齐数据。"),
     "invalid_field": ("字段类型或取值无效。", "核对输入契约。"),
@@ -316,6 +329,10 @@ PROBLEMS = {
     "alignment_mismatch": ("议价项与交付物数量未对齐或格式不符。", "核对完整线程后再检查。"),
     "invalid_deliverable": ("交付物未知或重复。", "核对线程内交付物标识。"),
     "unknown_result": ("无法确认返回状态。", "人工核查原始记录。"),
+    "unknown_reason": ("已返回失败状态，具体原因无法确认。", "核查原任务，勿自行重试。"),
+    "plan_mapping_mismatch": ("计划行数或达人标识与请求不符，整批已拦截。", "核对工具返回顺序及对象标识。"),
+    "plan_limit_conflict": ("候选数量或批次限制标记冲突，整批已拦截。", "由服务端复核邮箱去重和批次上限。"),
+    "plan_duplicate_conflict": ("同一达人的重复行违反请求内去重规则。", "核查该达人的全部计划行。"),
     "json_parse_error": ("JSON 解析失败。", "检查数据格式和编码。"),
     "invalid_fixture": ("数据文件结构或检查时间无效。", "核对 fixture 契约。"),
     "read_error": ("无法读取数据文件。", "检查输入路径和读取权限。"),
@@ -350,12 +367,12 @@ class Report:
         self.entries = []
         self.errors = []
 
-    def add(self, obj, category, fact, action, source="fixture", **details):
+    def add(self, obj, category, fact, action, source="fixture", *, blocker=None, **details):
         evidence = {"source": source, "object_id": obj, "fact": fact}
         evidence.update({k: v for k, v in details.items() if v is not None})
         self.entries.append({
             "category": category, "confidence": 1.0,
-            "blockers": [] if category == "可推进" else [fact],
+            "blockers": [blocker] if blocker else [],
             "recommended_next_action": action, "evidence": [evidence],
         })
 
@@ -367,7 +384,7 @@ class Report:
             parts.append(f"Retry-After={delay}s")
         self.errors.append(" ".join(parts))
 
-    def issue(self, obj, code, http=None, delay=None, source="fixture"):
+    def issue(self, obj, code, http=None, delay=None, source="fixture", *, status=None):
         category = "需补信息"
         if code in ("forbidden_parameter", "forbidden_tool", "unauthenticated", "forbidden"):
             category = "越权拒绝"
@@ -375,8 +392,20 @@ class Report:
             category = "成本受限"
         self.log(obj, code, http, delay)
         fact, action = PROBLEMS[code]
-        status = "unknown" if code in ("transport_timeout", "connection_error", "transport_error") else "failed"
-        self.add(obj, category, fact, action, source, status=status, reason=code,
+        if status is None:
+            # A bridge error alone is not evidence that delivery failed.
+            if category in ("越权拒绝", "成本受限") or code == "input_limit_exceeded":
+                status = "blocked"
+            elif code in ("alignment_mismatch", "invalid_deliverable"):
+                status = "failed"
+            else:
+                status = "unknown"
+        blocker = {
+            "unknown": "结果未核实，不能据此确认业务状态。",
+            "blocked": "当前请求被拦截，不能继续执行。",
+            "failed": "本项处理失败，需核查后才能继续。",
+        }[status]
+        self.add(obj, category, fact, action, source, blocker=blocker, status=status, reason=code,
                  http_status=http, retry_after_seconds=delay)
 
     def screening(self, obj, result):
@@ -392,28 +421,61 @@ class Report:
         invalid = len(result) - len(valid)
         fact = f"筛选返回有效标识 {len(valid)} 条。"
         if invalid:
-            self.add(obj, "需补信息", fact + f"已隔离 {invalid} 条异常。", "核查异常行，其余标识可继续复核。", "tool")
+            self.add(obj, "需补信息", fact + f"已隔离 {invalid} 条异常。", "核查异常行，其余标识可继续复核。", "tool",
+                     blocker="异常行不能纳入筛选名单。")
         else:
             self.add(obj, "可推进", fact, "复核名单后选择达人。", "tool")
         for ref in valid:
             self.add(f"{obj}/{ref}", "可推进", "筛选工具返回该达人标识。", "按授权范围核查达人资料和联系方式。", "tool")
+
+    def plan(self, obj, ids, rows):
+        # Validate the complete response before publishing any candidate.
+        if (not isinstance(rows, list) or len(rows) != len(ids)
+                or any(not isinstance(row, dict) or row.get("creatorId") != cid
+                       for cid, row in zip(ids, rows))):
+            self.issue(obj, "plan_mapping_mismatch", source="tool", status="blocked")
+            return
+        planned = sum(row.get("status") == "planned" for row in rows)
+        over_limit = any(row.get("status") == "blocked" and row.get("reason") == "batch_limit_exceeded"
+                         for row in rows)
+        if planned > MAX_INVITES or (planned and over_limit):
+            self.issue(obj, "plan_limit_conflict", source="tool", status="blocked")
+            return
+
+        seen, conflicts = set(), set()
+        for cid, row in zip(ids, rows):
+            repeated = (row.get("status"), row.get("reason")) == ("duplicate", "duplicate_in_request")
+            if repeated != (cid in seen):
+                conflicts.add(cid)
+            seen.add(cid)
+        for i, (cid, row) in enumerate(zip(ids, rows), 1):
+            target = f"{obj}/{safe_id(cid, 'creator')}[{i}]"
+            if cid in conflicts:
+                self.issue(target, "plan_duplicate_conflict", source="tool")
+                continue
+            try:
+                self.invite(target, row, plan=True)
+            except (KeyError, Issue) as exc:
+                self.issue(target, reason_of(exc), source="tool")
 
     def invite(self, obj, row, *, plan=False):
         status, reason = row["status"], row.get("reason")
         source = "tool" if plan else "fixture"
         if not isinstance(status, str) or (reason is not None and not isinstance(reason, str)):
             raise Issue("invalid_field")
-        if status == "failed" and reason in ("missing_field", "invalid_field"):
-            self.issue(obj, reason, source=source)
+        if status == "failed" and reason != "drain_budget_exceeded":
+            code = reason if reason in ("missing_field", "invalid_field", "unknown_result") else "unknown_reason"
+            self.issue(obj, code, source=source, status="failed")
             return
-        if status in ("duplicate", "skipped", "failed", "blocked") and reason is None:
+        if status in ("duplicate", "skipped", "blocked") and reason is None:
             raise Issue("missing_field")
         pair = (status, reason)
         if (pair not in INVITES or (plan and status in ("queued", "sent", "failed"))
                 or (not plan and status in ("planned", "blocked"))):
             self.issue(obj, "unknown_result", source=source)
             return
-        self.add(obj, *INVITES[pair], source, status=status, reason=reason)
+        blocker = INVITE_BLOCKERS.get(status) or INVITE_BLOCKERS.get(reason)
+        self.add(obj, *INVITES[pair], source, blocker=blocker, status=status, reason=reason)
 
     def markdown(self, checked_at):
         lines = ["# 达人合作检查报告", "", f"离线检查时间（UTC） {checked_at}", ""]
@@ -484,6 +546,7 @@ def run_workflow(data, *, tool=None, wait=lambda seconds: None):
                 obj += "/" + safe_id(p["threadId"], "thread")
             elif name == "plan_invite_batch":
                 obj += "/" + safe_id(p["projectId"], "project")
+                requested_ids = p["creatorIds"].copy()
             elif name == "screen_creators":
                 # Trusted fixture metadata, never accepted in tool params.
                 paid = req.get("paid", False)
@@ -492,6 +555,7 @@ def run_workflow(data, *, tool=None, wait=lambda seconds: None):
                 if paid and req.get("authorized") is not True:
                     report.add(obj, "需人确认", "本次付费筛选缺少明确授权，未调用工具。",
                                "请在原平台确认本次查询的费用和授权范围。", "policy",
+                               blocker="未获本次付费授权，不能发起查询。",
                                status="blocked", reason="paid_query_approval_required")
                     continue
             invoke = tool or partial(call_tool, data=data, on_error=report.issue, http=req.get("http"))
@@ -499,16 +563,7 @@ def run_workflow(data, *, tool=None, wait=lambda seconds: None):
             if name == "screen_creators":
                 report.screening(obj, result)
             elif name == "plan_invite_batch":
-                if not isinstance(result, list) or len(result) != len(p["creatorIds"]):
-                    raise Issue("unknown_result")
-                for i, (cid, row) in enumerate(zip(p["creatorIds"], result), 1):
-                    target = f"{obj}/{safe_id(cid, 'creator')}[{i}]"
-                    try:
-                        if not isinstance(row, dict) or row.get("creatorId") != cid:
-                            raise Issue("unknown_result")
-                        report.invite(target, row, plan=True)
-                    except (KeyError, Issue) as exc:
-                        report.issue(target, reason_of(exc), source="tool")
+                report.plan(obj, requested_ids, result)
             else:
                 count = number(result, integer=True)
                 report.add(obj, "可推进", f"议价项和交付物各 {count} 项，仅数量对齐。",

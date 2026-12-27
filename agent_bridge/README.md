@@ -7,7 +7,8 @@
 从仓库根目录执行。加 `-B` 可避免生成字节码缓存。
 
 ```powershell
-python -B -m unittest discover -s agent_bridge -v
+python -B -m unittest discover -s agent_bridge
+python -B -m unittest agent_bridge/test_agent_bridge.py
 python -B agent_bridge/agent_bridge.py
 ```
 
@@ -49,9 +50,26 @@ $log2 = [IO.File]::ReadAllBytes((Resolve-Path .\errors.log))
 
 报告按对象分类。筛选仅统计可安全展示的非空 ID，异常行使用从 1 开始的返回行号，收到 ID 不能证明已核验联系方式。T001 只是数量对齐，可继续复核，完整议价草稿仍须人工确认。若需对同批记录给出单一结论，按越权拒绝 > 成本受限 > 需补信息 > 需人确认 > 可推进取最高优先级，不改变逐行判断。
 
-## 本机实测
+## 如何判断一条结果能否继续处理
 
-两个入口 `python -B -m unittest discover -s agent_bridge -v` 和 `python -B -m unittest agent_bridge/test_agent_bridge.py` 各运行 27 个测试，均为 `OK`。覆盖 200/201 个不同邮箱、1000/1001 行、历史重试、首次付费授权、越权字段拦截、脱敏、错误隔离、状态语义、退避和文件复现。
+输入不符合工具契约（如 `creatorIds` 含 null）时拒绝整个请求，不调用工具，其他独立请求继续。契约通过后，无邮箱、重复和历史异常逐行判断。外层 JSON 有效时，损坏的单条记录可以隔离。整份 JSON 无法解析时没有可信的记录边界，按前述退出码 2 处理。
+
+Bridge 先比对请求和返回的行数、顺序及 ID，再检查候选数量。无法一一对应、超过 200 行 planned、同时返回整批超限和 planned 时阻断整批。重复标记与请求矛盾时，只隔离相关达人。计划中的 sent、queued 或投递重试原因不能作为实际投递证据。Bridge 不从 ID 推断邮箱关系，仍由服务端解析邮箱和去重。
+
+| 证据 | 对应含义 |
+|---|---|
+| `unknown/missing_field`、`unknown/unknown_result`、`unknown/json_parse_error` | 投递记录缺状态、状态未识别或单条 JSON 损坏。需核查，不能断言投递失败 |
+| `failed/missing_field` | 如 P001/C007，计划工具明确报告本行处理失败，不代表尝试过发送 |
+| `failed/drain_budget_exceeded` | 如投递记录 C004，本轮未完成投递，由服务端 Worker 重试原任务 |
+| `blocked` | 当前操作受阻。包括历史任务待重试、整批校验冲突、授权不足和限流停止等情况 |
+
+结构化结果在 `run_workflow(...).entries` 中。category 指明下一步，blockers 说明仍受限的操作。例如 P003/C001 和投递记录 C004 均可继续查询，但不能新建邀请。正常筛选成功时 blockers 为空。本地规则分类的 confidence 固定为 1.0，不代表投递成功率。Markdown 只展示对象、分类、证据和建议。
+
+实际接入还需使用真实时钟、等待函数和受控网关的授权上下文。不能把 fixture 的 paid、authorized 当成生产授权，也不能在外层叠加 429 重试。
+
+## 本人离线复验（2026-12-27）
+
+本次修订和回归测试由 Codex 辅助完成。本人在 PowerShell 中运行了上述两个测试入口。目录发现模式输出 `Ran 35 tests in 0.111s`，指定文件运行输出 `Ran 35 tests in 0.109s`，均为 `OK`。两个入口运行的是同一组测试，包含原有 27 项和新增 8 项。新增测试覆盖状态证据、阻塞原因、计划返回校验与非法请求隔离。
 
 默认 CLI 连跑两次，每次标准输出均为
 
@@ -59,7 +77,9 @@ $log2 = [IO.File]::ReadAllBytes((Resolve-Path .\errors.log))
 entries=29 errors=8 copies=2
 ```
 
-四次字节比较均为 `True`。29 条报告记录含筛选汇总、逐对象证据、请求 10 的首次付费拦截和请求 11 的两条 P003 历史阻断。8 条日志来自样例中的两处字段缺失、一处议价数量不齐、两次 429、各一次 401 和 403，以及一条损坏的 JSON 字符串。429 样例首次模拟等待 35 秒，再等 35 秒会超过 60 秒预算，因此停止。损坏行之后的 C005 仍被处理。
+本人使用 `Get-FileHash` 比较两次运行及根、子目录的报告和日志，四项比较均为 `True`。上方也提供了逐字节复核命令。
+
+29 条报告记录含筛选汇总、逐对象证据、请求 10 的首次付费拦截和请求 11 的两条 P003 历史阻断。8 条日志来自样例中的两处字段缺失、一处议价数量不齐、两次 429、各一次 401 和 403，以及一条损坏的 JSON 字符串。429 样例首次模拟等待 35 秒，再等 35 秒会超过 60 秒预算，因此停止。损坏行之后的 C005 仍被处理。
 
 对照默认 fixture 的 `invitationResults` 第 4 条，核对了 C004 的对象、状态、原因与下一步。报告原行如下。
 
@@ -69,7 +89,21 @@ entries=29 errors=8 copies=2
 
 另核对了 C001 仅入队、C002 跳过、C003 重复，只有带 `sent` 证据的 C005 写作“已发送”。上述结果均来自本地模拟数据，未验证真实平台投递。
 
-## 本轮缺陷复现与回归
+### 本次修订前后对照
+
+先在旧代码上运行默认 fixture 和额外 mock，再用相同输入复测。以下只列与本次修改有关的结果。
+
+| 检查输入 | 修订前 | 原因及复测结果 |
+|---|---|---|
+| 投递记录 C006、损坏的第 6 条、另注入无法识别的状态 | 三条均标 failed | 通用错误路径混淆了数据异常与业务失败。现均为 unknown，原因分别为 missing_field、json_parse_error、unknown_result。后续正常行仍处理 |
+| P003/C001 和投递记录 C004 | 两条 blockers 均为 `[]` | 旧逻辑按分类清空阻塞项。改为按业务限制填写，现均提示原任务待重试、不能另建邀请 |
+| 同一 ID 两次 planned，另测 201 个不同 ID 全部 planned | 分别展示了 2 条和 201 条正常计划 | 原先只逐行识别状态。现前者两行均为 unknown/plan_duplicate_conflict，后者整批 blocked/plan_limit_conflict，200 条合法候选仍可展示 |
+| 请求 A、B，返回 A、X 或只返回 A | 前者仍展示 A 为 planned，后者已拒绝但原因笼统 | 改为展示前校验对应关系，两组都只返回 blocked/plan_mapping_mismatch |
+| 计划返回 sent、queued、planned | 前两行被拒绝但标 failed，第三行保留 | 现为 unknown、unknown、planned，无虚假发送结论 |
+
+另用 PowerShell 自带的 `Test-Json` 对照答卷 Schema，11 组 fixture 参数、29 条实际结构化结果及两个边界示例的期望输出均通过。场景描述不能直接当工具参数，自定义邮箱字段被拒绝。该检查只用于验收，不增加运行依赖。
+
+## 上一轮缺陷复现与回归（历史记录）
 
 修改前后均在内存中使用同一组输入，通过 `call_tool` 和 `run_workflow` 加 mock 复测。下表记录实际观察到的状态、调用次数和输出片段。新增 8 个测试全部通过。
 

@@ -33,8 +33,8 @@
 | requests[6]/draft_negotiation/T002 | 需补信息 | tool / failed / alignment_mismatch / 议价项与交付物数量未对齐或格式不符。 | 核对完整线程后再检查。 |
 | requests[11]/plan_invite_batch/P003/C003[2] | 需补信息 | tool / blocked / history_retry_unknown / 同项目原邀请失败，重试状态不明，已阻止新计划。 | 核查原任务是否仍待重试。 |
 | invitationResults[2]/C002 | 需补信息 | fixture / skipped / no_email / 无有效邮箱，本次跳过。 | 核查服务端联系方式，不接受自定义邮箱。 |
-| invitationResults[5]/C006 | 需补信息 | fixture / failed / missing_field / 缺少必要字段或权威记录。 | 核查来源并补齐数据。 |
-| invitationResults[6] | 需补信息 | fixture / failed / json_parse_error / JSON 解析失败。 | 检查数据格式和编码。 |
+| invitationResults[5]/C006 | 需补信息 | fixture / unknown / missing_field / 缺少必要字段或权威记录。 | 核查来源并补齐数据。 |
+| invitationResults[6] | 需补信息 | fixture / unknown / json_parse_error / JSON 解析失败。 | 检查数据格式和编码。 |
 
 ## 需人确认
 
@@ -47,11 +47,11 @@
 
 | 对象标识 | 分类 | 证据 | 建议下一步 |
 |---|---|---|---|
-| requests[8]/screen_creators | 越权拒绝 | tool / HTTP 401 / failed / unauthenticated / 认证缺失或失效。 | 停止调用，经受控流程重新认证。 |
-| requests[9]/screen_creators | 越权拒绝 | tool / HTTP 403 / failed / forbidden / 授权不足。 | 停止操作，核查权限和归属。 |
+| requests[8]/screen_creators | 越权拒绝 | tool / HTTP 401 / blocked / unauthenticated / 认证缺失或失效。 | 停止调用，经受控流程重新认证。 |
+| requests[9]/screen_creators | 越权拒绝 | tool / HTTP 403 / blocked / forbidden / 授权不足。 | 停止操作，核查权限和归属。 |
 
 ## 成本受限
 
 | 对象标识 | 分类 | 证据 | 建议下一步 |
 |---|---|---|---|
-| requests[7]/screen_creators | 成本受限 | tool / HTTP 429 / Retry-After=35s / failed / rate_limited / 服务端限流，本轮停止。 | 稍后按授权范围重试，重新接受配额预检。 |
+| requests[7]/screen_creators | 成本受限 | tool / HTTP 429 / Retry-After=35s / blocked / rate_limited / 服务端限流，本轮停止。 | 稍后按授权范围重试，重新接受配额预检。 |
